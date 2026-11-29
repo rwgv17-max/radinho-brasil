@@ -274,7 +274,7 @@ const canHLS=!!document.createElement('audio').canPlayType('application/vnd.appl
 const playable=s=>s.n&&(!httpsOnly||s.u.startsWith('https:'));
 /* transmissões HLS (.m3u8): Safari toca sozinho; nos outros navegadores entra o hls.js, carregado só quando precisa */
 const isHLS=s=>!!s.h||/\.m3u8(\?|$)/i.test(s.u||'');
-let hls=null,hlsLib=null;
+let hls=null,hlsLib=null;const nativeOnly=new Set();
 const loadHls=()=>hlsLib||(hlsLib=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';sc.onload=()=>res(window.Hls);sc.onerror=()=>{hlsLib=null;rej()};document.head.appendChild(sc)}));
 const hasGeo=s=>typeof s.la==='number'&&typeof s.lo==='number'&&(s.la||s.lo);
 const matchTerms=(txt,q)=>{const n=' '+norm(txt)+' ';return q.every(t=>n.includes(t))};
@@ -479,6 +479,10 @@ function initNoise(){if(ctx)return;try{ctx=new (window.AudioContext||window.webk
   noiseG=ctx.createGain();noiseG.gain.value=0;src.connect(bp).connect(noiseG).connect(ctx.destination);src.start()}catch(e){ctx=null}}
 function setNoise(l){if(noiseG)noiseG.gain.setTargetAtTime(R.on?l*R.vol*.3:0,ctx.currentTime,.06)}
 audio.addEventListener('playing',()=>{aState='playing';paint()});
+/* vigia: se a rádio já tocou e o áudio ficou parado uns segundos, reconecta sozinho */
+{let last=-1,stuck=0;setInterval(()=>{
+  if(!R.on||!R.cur||hls||audio.paused||!audio.played.length||!audio.getAttribute('src')){stuck=0;last=-1;return}
+  const t=audio.currentTime;if(Math.abs(t-last)<.01){if(++stuck>=5){stuck=0;last=-1;const s=R.cur;audio.src=s.u;audio.volume=R.vol;audio.play().catch(()=>{})}}else stuck=0;last=t},1000)}
 audio.addEventListener('waiting',()=>{if(aState==='playing'){aState='loading';paint()}});
 audio.addEventListener('error',()=>{if(!audio.getAttribute('src'))return;aState='error';paint()});
 function stopAudio(){clearTimeout(tuneT);if(hls){hls.destroy();hls=null}audio.pause();audio.removeAttribute('src');audio.load();aState='idle'}
@@ -496,12 +500,16 @@ function lockTo(s){if(s===R.cur)return;R.cur=s;stopAudio();if(!s||!R.on)return;
   const fail=()=>{if(R.cur===s){aState='error';paint()}};
   tuneT=setTimeout(async()=>{if(R.cur!==s)return;
     let H=null;if(isHLS(s)){try{H=await loadHls()}catch(e){H=null}if(R.cur!==s||hls)return}
-    if(H&&H.isSupported()){
+    if(H&&H.isSupported()&&!nativeOnly.has(s.u)){
       /* player dedicado: guarda uns 15 s de folga e tenta se recuperar sozinho antes de desistir */
-      let tries=0;hls=new H({liveSyncDurationCount:3,maxBufferLength:30,backBufferLength:30});
-      hls.on(H.Events.ERROR,(ev,d)=>{if(!d.fatal||!hls)return;if(++tries>3){fail();return}
+      let tries=0,got=false;hls=new H({liveSyncDurationCount:3,maxBufferLength:30,backBufferLength:30});
+      hls.on(H.Events.ERROR,(ev,d)=>{if(!d.fatal||!hls)return;
+        /* rádio que só libera o próprio site (ex.: Gaúcha): o player do navegador ainda consegue tocar */
+        if(!got&&canHLS&&d.type===H.ErrorTypes.NETWORK_ERROR){nativeOnly.add(s.u);hls.destroy();hls=null;if(R.cur!==s)return;
+          audio.src=s.u;audio.volume=R.vol;audio.play().catch(()=>{if(R.cur===s)fail()});return}
+        if(++tries>3){fail();return}
         if(d.type===H.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else setTimeout(()=>{if(hls)hls.startLoad()},1500)});
-      hls.on(H.Events.FRAG_LOADED,()=>{tries=0});
+      hls.on(H.Events.FRAG_LOADED,()=>{tries=0;got=true});
       hls.loadSource(s.u);hls.attachMedia(audio)}
     else if(isHLS(s)&&!canHLS){fail();return}
     else audio.src=s.u;
