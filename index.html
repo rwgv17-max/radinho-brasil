@@ -478,13 +478,26 @@ function initNoise(){if(ctx)return;try{ctx=new (window.AudioContext||window.webk
   const src=ctx.createBufferSource();src.buffer=buf;src.loop=true;const bp=ctx.createBiquadFilter();bp.type='bandpass';bp.frequency.value=1700;bp.Q.value=.6;
   noiseG=ctx.createGain();noiseG.gain.value=0;src.connect(bp).connect(noiseG).connect(ctx.destination);src.start()}catch(e){ctx=null}}
 function setNoise(l){if(noiseG)noiseG.gain.setTargetAtTime(R.on?l*R.vol*.3:0,ctx.currentTime,.06)}
-audio.addEventListener('playing',()=>{aState='playing';paint()});
-/* vigia: se a rádio já tocou e o áudio ficou parado uns segundos, reconecta sozinho */
-{let last=-1,stuck=0;setInterval(()=>{
-  if(!R.on||!R.cur||hls||audio.paused||!audio.played.length||!audio.getAttribute('src')){stuck=0;last=-1;return}
-  const t=audio.currentTime;if(Math.abs(t-last)<.01){if(++stuck>=5){stuck=0;last=-1;const s=R.cur;audio.src=s.u;audio.volume=R.vol;audio.play().catch(()=>{})}}else stuck=0;last=t},1000)}
+/* ---------- reconexão automática: o rádio nunca fica "morto" esperando a pessoa reiniciar ---------- */
+let retryT=0,retryN=0,lastTarget=null,extPaused=false;
+audio.addEventListener('playing',()=>{aState='playing';retryN=0;extPaused=false;paint()});
 audio.addEventListener('waiting',()=>{if(aState==='playing'){aState='loading';paint()}});
-audio.addEventListener('error',()=>{if(!audio.getAttribute('src'))return;aState='error';paint()});
+audio.addEventListener('error',()=>{if(!audio.getAttribute('src')||hls)return;reconnect()});
+/* pausa que não veio do app (ligação, fone desconectado, controles da tela de bloqueio): respeita e não insiste */
+audio.addEventListener('pause',()=>{if(!audio.getAttribute('src')||!R.on||!R.cur)return;extPaused=true;paint()});
+audio.addEventListener('play',()=>{extPaused=false});
+function reconnect(now){const s=R.cur;if(!R.on||!s||!s.u)return;clearTimeout(retryT);
+  const wait=now?0:Math.min(15000,1000*2**Math.min(retryN,4));retryN++;aState='retry';paint();
+  retryT=setTimeout(()=>{if(R.cur!==s||!R.on)return;R.cur=null;lockTo(s);paint()},wait)}
+/* vigia: a cada segundo confere se o áudio está andando; se travar ou demorar demais pra começar, reconecta */
+{let last=-1,stuck=0,boot=0;setInterval(()=>{
+  if(!R.on||!R.cur||!R.cur.u||extPaused||aState==='retry'||aState==='nolink'||aState==='idle'){stuck=0;boot=0;last=-1;return}
+  if(!audio.played.length){if(++boot>=20){boot=0;reconnect()}return}boot=0;
+  const t=audio.currentTime;if(audio.paused||Math.abs(t-last)<.01){if(++stuck>=6){stuck=0;last=-1;reconnect(true)}}else stuck=0;last=t},1000)}
+/* ao voltar pro app ou quando a internet volta, retoma na hora */
+const wake=()=>{if(R.on&&R.cur&&R.cur.u&&!extPaused&&(aState!=='playing'||audio.paused)){retryN=0;reconnect(true)}};
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});
+window.addEventListener('online',()=>{retryN=0;if(R.on&&R.cur&&R.cur.u&&!extPaused)reconnect(true)});
 function stopAudio(){clearTimeout(tuneT);if(hls){hls.destroy();hls=null}audio.pause();audio.removeAttribute('src');audio.load();aState='idle'}
 const resolving={};
 async function resolveExtra(s){const src=s.src;
@@ -495,9 +508,9 @@ async function resolveExtra(s){const src=s.src;
       return c?c.u:''}catch(e){}}return ''})();
   const u=await resolving[s.id];for(const o of [s,src])if(o){o.u=u;o.pending=false}
   if(R.cur===s){if(u){R.cur=null;lockTo(s)}else aState='nolink'}renderChips();paint()}
-function lockTo(s){if(s===R.cur)return;R.cur=s;stopAudio();if(!s||!R.on)return;
+function lockTo(s){if(s===R.cur)return;clearTimeout(retryT);if(s!==lastTarget){retryN=0;lastTarget=s}extPaused=false;R.cur=s;stopAudio();if(!s||!R.on)return;
   if(!s.u){aState=s.pending?'loading':'nolink';return}aState='loading';
-  const fail=()=>{if(R.cur===s){aState='error';paint()}};
+  const fail=()=>{if(R.cur===s)reconnect()};
   tuneT=setTimeout(async()=>{if(R.cur!==s)return;
     let H=null;if(isHLS(s)){try{H=await loadHls()}catch(e){H=null}if(R.cur!==s||hls)return}
     if(H&&H.isSupported()&&!nativeOnly.has(s.u)){
@@ -523,7 +536,10 @@ function nearest(f){const B=BANDS[R.band];let best=null,bd=1e9;
   for(const s of R.list)if(s.band===R.band){const d=Math.abs(s.f-f);if(d<bd-1e-9||(Math.abs(d-bd)<1e-9&&s===R.cur)){bd=d;best=s}}
   return bd<=B.cap+1e-9?best:null}
 function setFreq(f){const B=BANDS[R.band];R.f[R.band]=Math.min(B.max,Math.max(B.min,f));lockTo(nearest(R.f[R.band]));paint()}
-function goStation(s){if(!s)return;if(R.list.indexOf(s)<0)R.list.push(s);const ch=s.band!==R.band;R.band=s.band;R.f[s.band]=s.f;if(ch)renderDial();lockTo(s);paint()}
+function goStation(s){if(!s)return;
+  /* tocar de novo na rádio que já está sintonizada força a reconexão */
+  if(s===R.cur&&R.on&&(aState!=='playing'||audio.paused)){extPaused=false;retryN=0;reconnect(true);return}
+  if(R.list.indexOf(s)<0)R.list.push(s);const ch=s.band!==R.band;R.band=s.band;R.f[s.band]=s.f;if(ch)renderDial();lockTo(s);paint()}
 function seek(dir){const sts=R.list.filter(s=>s.band===R.band).sort((a,b)=>a.f-b.f);if(!sts.length){flash('Nenhuma estação nesta faixa');return}
   const i=R.cur?sts.indexOf(R.cur):-1,f=R.f[R.band];
   goStation(i>=0?sts[(i+dir+sts.length)%sts.length]:dir>0?(sts.find(s=>s.f>f)||sts[0]):(sts.slice().reverse().find(s=>s.f<f)||sts[sts.length-1]))}
@@ -549,9 +565,9 @@ function paint(){const B=BANDS[R.band],f=R.f[R.band],s=R.cur;
   if(!R.on){name=s?s.n:'Desligado';info=`${fTxt} ${u} · aperte LIGA`}
   else if(!s){name='~ chiado ~';info=`${fTxt} ${u} · gire a sintonia ou use ◀◀ ▶▶`;lvl=1}
   else{const d=Math.abs(f-s.f)/B.cap;name=s.n;
-    const st=aState==='playing'?'no ar':aState==='error'?'sem sinal, tente outra':aState==='nolink'?'sem transmissão online encontrada':s.pending?'procurando o link…':'sintonizando…';
+    const st=extPaused?'pausado':aState==='playing'?'no ar':aState==='retry'?(retryN>4?'sem sinal, tentando de novo…':'o sinal caiu, reconectando…'):aState==='error'?'sem sinal, tente outra':aState==='nolink'?'sem transmissão online encontrada':s.pending?'procurando o link…':'sintonizando…';
     info=`${fTxt} ${u}${s.est?' (aprox.)':''} · ${st}${s.b?` · ${s.b} kbps`:''}`;
-    if(aState==='playing'){bars=d<.34?4:d<.67?3:2;lvl=.03+.5*d;audio.volume=Math.max(0,Math.min(1,R.vol*(1-.5*d)))}else lvl=aState==='error'||aState==='nolink'?.8:.5}
+    if(aState==='playing'){bars=d<.34?4:d<.67?3:2;lvl=.03+.5*d;audio.volume=Math.max(0,Math.min(1,R.vol*(1-.5*d)))}else lvl=extPaused?0:aState==='nolink'?.8:aState==='retry'?(retryN>4?.25:.45):.5}
   const mi=s?R.mem.findIndex(m=>m&&m.id===s.id):-1;
   $('dName').textContent=(mi>=0?`M${mi+1} · `:'')+name;$('dInfo').textContent=R.msg||info;
   [...$('sig').children].forEach((b,i)=>b.classList.toggle('lit',i<bars));setNoise(lvl);
