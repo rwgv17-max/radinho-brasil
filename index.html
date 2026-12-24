@@ -271,7 +271,10 @@ const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){retu
 const K=Math.cos(15*Math.PI/180),P=p=>[p[0]*K,-p[1]];
 const httpsOnly=location.protocol==='https:';
 const canHLS=!!document.createElement('audio').canPlayType('application/vnd.apple.mpegurl');
-const playable=s=>s.n&&(!httpsOnly||s.u.startsWith('https:'));
+/* StreamTheWorld (Kiss, Jovem Pan e outras): em vez de um servidor fixo, que sai do ar, usa o endereço que sempre leva a um servidor ativo */
+const fixUrl=u=>{const m=/^https?:\/\/\d+\.live\.streamtheworld\.com(?::\d+)?\/([A-Za-z0-9_]+?)(\.aac|\.mp3)?\/?(?:[?#].*)?$/i.exec(u||'');
+  return m&&m[2]?`https://playerservices.streamtheworld.com/api/livestream-redirect/${m[1]}${m[2]}`:u};
+const playable=s=>s.n&&(!httpsOnly||fixUrl(s.u).startsWith('https:'));
 /* transmissões HLS (.m3u8): Safari toca sozinho; nos outros navegadores entra o hls.js, carregado só quando precisa */
 const isHLS=s=>!!s.h||/\.m3u8(\?|$)/i.test(s.u||'');
 let hls=null,hlsLib=null;const nativeOnly=new Set();
@@ -523,14 +526,14 @@ function lockTo(s){if(s===R.cur)return;clearTimeout(retryT);if(s!==lastTarget){r
       hls.on(H.Events.ERROR,(ev,d)=>{if(!d.fatal||!hls)return;
         /* rádio que só libera o próprio site (ex.: Gaúcha): o player do navegador ainda consegue tocar */
         const toNative=()=>{nativeOnly.add(s.u);hls.destroy();hls=null;if(R.cur!==s)return;
-          audio.src=s.u;audio.volume=R.vol;audio.play().catch(()=>{if(R.cur===s)fail()})};
+          audio.src=fixUrl(s.u);audio.volume=R.vol;audio.play().catch(()=>{if(R.cur===s)fail()})};
         if(!got&&canHLS&&d.type===H.ErrorTypes.NETWORK_ERROR){toNative();return}
         if(++tries>3){if(canHLS)toNative();else fail();return}
         if(d.type===H.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();else setTimeout(()=>{if(hls)hls.startLoad()},1500)});
       hls.on(H.Events.FRAG_LOADED,()=>{tries=0;got=true});
-      hls.loadSource(s.u);hls.attachMedia(audio)}
+      hls.loadSource(fixUrl(s.u));hls.attachMedia(audio)}
     else if(isHLS(s)&&!canHLS){fail();return}
-    else audio.src=s.u;
+    else audio.src=fixUrl(s.u);
     audio.volume=R.vol;audio.play().catch(()=>{if(R.cur===s&&audio.getAttribute('src')&&!hls)fail()})},300)}
 function nearest(f){const B=BANDS[R.band];let best=null,bd=1e9;
   for(const s of R.list)if(s.band===R.band){const d=Math.abs(s.f-f);if(d<bd-1e-9||(Math.abs(d-bd)<1e-9&&s===R.cur)){bd=d;best=s}}
@@ -656,7 +659,7 @@ if(!store.get('radinho.ok'))hello(true);else if(!store.get(MKEY))picker(true);
   try{await loadStates()}catch(e){status('Não consegui baixar o mapa do IBGE. Confira a internet e recarregue a página.');return}
   drawBrazil();setVB(S.brBB,false);renderList();status('Baixando a lista de rádios…');
   const want=(location.hash||'').slice(1).toUpperCase();if(S.byUFstate[want])openState(want);
-  try{S.stations=(await loadStations()).filter(playable)}catch(e){status('Não consegui falar com o Radio Browser agora. Tente recarregar em instantes.');return}
+  try{{const seen=new Set();S.stations=(await loadStations()).map(s=>({...s,u:fixUrl(s.u)})).filter(s=>playable(s)&&!seen.has(s.u)&&seen.add(s.u))}}catch(e){status('Não consegui falar com o Radio Browser agora. Tente recarregar em instantes.');return}
   assignUF();S.loaded=true;
   if(S.view==='BR'){drawStates();renderList();status('')}
   else if(S.mun.length){const f=S.byUFstate[S.uf];drawStates();assignCities(f);drawState(f);renderList();status('')}
